@@ -21,7 +21,8 @@ Setup: copy `.env.example` to `.env` and set `GROQ_API_KEY`.
 | `main.py` | Agent: logging, LLM setup, `search_knowledge_base` tool, search limit, `build_agent()`, `SYSTEM_PROMPT`, terminal chat loop |
 | `server.py` | FastAPI app: `GET /` serves the page, `POST /chat` streams one answer as SSE events (`tool`, `sources`, `token`, `error`, `done`) |
 | `static/index.html` | The chat page: plain HTML/CSS/JS, reads the SSE stream with `fetch`, renders Markdown with marked + DOMPurify (CDN) |
-| `knowledge_base.py` | PDF reading and cleaning, chunking, Chroma index (`build_index`), search (`search_articles`), LLM message log |
+| `knowledge_base.py` | PDF reading and cleaning, chunking with table labels, Chroma index (`build_index`), hybrid search (`search_articles`: meaning + BM25 keywords), LLM message log |
+| `tests/search_eval.py` | Search quality check: 12 test searches with known answers, old vs. hybrid search |
 | `docs/` | Source spec PDFs. Add a PDF here and restart to index it |
 | `kb_store/` | Chroma database, generated (gitignored) |
 | `llm_messages.log` | Full log of every LLM request and response, generated (gitignored) |
@@ -30,7 +31,8 @@ Setup: copy `.env.example` to `.env` and set `GROQ_API_KEY`.
 ## Rules
 
 - **Answers come only from the specs.** The system prompt forbids answering from memory, because a wrong length, hex value or format produces bad cards. Keep that rule in any prompt change.
-- **Rebuild the index after changing how PDFs are read or chunked.** Edits to `_clean_text`, `_find_repeated_lines`, `split_into_chunks` or the chunk settings need the `kb_store/` folder deleted. `build_index()` skips PDFs whose file hasn't changed, so the old chunks would stay.
+- **Increase `INDEX_VERSION` in `knowledge_base.py` after changing how PDFs are read, chunked or labeled** (`_clean_text`, `_find_repeated_lines`, `split_into_chunks`, `_index_pdf`, chunk settings). It is part of each PDF's fingerprint, so everything is re-indexed on the next start. Without it, unchanged PDFs keep their old chunks.
+- **Check search quality after any search, chunking or cleaning change:** `uv run python tests/search_eval.py` (no LLM calls). It currently answers 11/12 test searches; don't merge a change that lowers it.
 - **New spec PDF:** also add it to the "Currently loaded" text in `SYSTEM_PROMPT` and to the `search_knowledge_base` docstring in `main.py`.
 - **Confidential content:** the PDFs are marked "UPI Confidential", and the matching passages are sent to Groq with every question. Never commit `docs/*.pdf` to a public repository.
 - **Code style:** this is a learning project. Keep the plain-English block comments that explain *why*, and the `# ----` section banners. Prefer simple code over clever code.

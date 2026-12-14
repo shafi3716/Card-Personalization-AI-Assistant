@@ -35,19 +35,40 @@ Tables come out as flat text ("Field Name Length (bytes) Description Format Reco
 ### 3. Indexing: `build_index()`, `_index_pdf()`
 
 - Chunk id: `<file name>:p<page>:c<n>`
-- Metadata: `title` ("<file stem> - page <n>"), `source` (file name), `page`, `fingerprint` (modified time + size)
+- Metadata: `title` ("<file stem> - page <n>"), `source` (file name), `page`, `fingerprint` (`v<INDEX_VERSION>-<modified time>-<size>`)
 - The collection uses **cosine** distance.
+- **Table labels:** spec tables often start at the bottom of one page and continue on the next, where the rows have no title. `_index_pdf` remembers the last table title (`TABLE_TITLE_PATTERN`) and puts it in front of chunks that continue that table, e.g. `[Continued: Table 3 Unsigned Root CA Public Key Output Extension] Field Name ...`. A table continues onto the next page only if that page starts with the "Field Name" header row.
 - On each start:
   - a PDF with the same fingerprint is skipped;
   - a changed PDF has its chunks deleted and is re-indexed;
   - chunks of PDFs no longer in `docs/` are deleted.
 - A PDF that fails to read is logged and skipped, so one broken file can't stop the agent.
 
-> **Gotcha:** the fingerprint only notices changes to the PDF *file*. After changing the cleaning or chunking code, delete `kb_store/` to rebuild everything.
+> **After changing the cleaning, chunking or labeling code, increase `INDEX_VERSION`.** It is part of the fingerprint, so every PDF is re-indexed on the next start. Without that, unchanged PDFs keep their old chunks.
 
-### 4. Search: `search_articles(query, top_k=TOP_K)`
+### 4. Search: `search_articles(query, top_k=TOP_K)`: hybrid
 
-Returns up to `TOP_K` (5) dicts with `title`, `content`, `source` and `distance`. Lower distance means a closer match. On this spec, good matches are about 0.3–0.5 and weak ones 0.55 or more. Search always returns `top_k` results, even when none is relevant; the system prompt tells the LLM to ignore unrelated passages.
+Two searches run, and their rankings are merged:
+
+| Search | Good at | How |
+|---|---|---|
+| **Meaning** (`_meaning_search`) | Questions worded differently from the spec ("who signs the issuer key?") | Chroma vectors, top `CANDIDATES_PER_SEARCH` (20) |
+| **Keyword** (`_keyword_search`) | Exact names and values: `RID`, `A000000333`, "Table 3", field names | BM25 (`rank-bm25`) over all chunks, kept in memory and rebuilt after `build_index()` |
+
+**Keyword terms** (`_words`): lowercase words and numbers, minus `STOP_WORDS` ("what", "are", "the" …), with simple plurals made singular ("fields" → "field"), **plus pairs of neighbouring words** (`table_3`, `output_extension`). In a spec where "root", "public" and "key" are in almost every chunk, the pairs are what pick out the right table or section.
+
+**Merging** uses reciprocal rank fusion: each search gives a chunk `weight / (RRF_K + rank)` points (`RRF_K` = 60). Keyword search has weight 1.5 (`KEYWORD_WEIGHT`), meaning search 1.0, chosen with `tests/search_eval.py`:
+
+| Setting | Test searches answered (top 5) |
+|---|---|
+| Meaning only (the old search) | 5 / 12 |
+| Keyword only | 8 / 10 * |
+| Both, equal weight | 7 / 10 * |
+| **Both, keyword × 1.5 (current)** | **11 / 12** |
+
+\* measured before the two follow-up searches were added to the test.
+
+Each result has `title`, `content`, `source`, `page`, `found_by` ("meaning", "keyword" or "meaning+keyword") and `distance` (meaning-search distance; lower = closer; `None` if only the keyword search found it). Search always returns `top_k` results, even when none is relevant; the system prompt tells the LLM to ignore unrelated passages.
 
 ## Current contents
 
@@ -57,8 +78,9 @@ Returns up to `TOP_K` (5) dicts with `title`, `content`, `source` and `distance`
 
 ## Known weaknesses
 
-- **Abbreviations and hex values:** the small embedding model handles them poorly. "What is the UnionPay RID value?" misses the chunks containing `A000000333`, while "registered application provider identifier RID" finds them. The tool docstring tells the LLM to search again with the spec's own terms. The real fix is hybrid search (see [roadmap.md](roadmap.md)).
-- **Tables are flattened**, so the LLM has to rebuild columns from the text.
+- **Vague questions about a table:** "What is the format of the Root CA public key certificate data?" still misses Table 4's rows. The agent usually recovers on its next search ("Table 4 Data of Root CA public key certificate" finds them); the tool docstring tells it to search for tables by number and title.
+- **Tables are flattened**, so the LLM has to rebuild columns from the text. In testing, it found the rows of Tables 3 and 4 but merged them into one table in its answer. See roadmap item "Better tables".
+- **The keyword weight was tuned on 12 test searches.** Add test cases to `tests/search_eval.py` when you find bad results, and re-check the weight when more PDFs are added.
 - **Chunks don't record their section**: the section number (e.g. 6.4) appears only if it is in the chunk's text.
 
 ## Embedding model

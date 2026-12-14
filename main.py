@@ -80,11 +80,14 @@ def search_knowledge_base(query: str) -> str:
     signature algorithms, static data authentication, and the data written to
     cards during personalization.
 
-    Use it for every technical question. The search matches by meaning, so a
-    short, specific query works best, e.g. "issuer public key certificate
-    request file format" or "Root CA public key index". Use the spec's own
-    terms (field, table or section names) and search again with different
-    terms if the first results don't answer the question.
+    Use it for every technical question. The search matches both meaning and
+    exact words, so a short, specific query works best, e.g. "issuer public
+    key certificate request file format" or "Root CA public key index".
+    Exact spec terms work very well: table numbers and titles ("Table 4 Data
+    of Root CA public key certificate"), field names, and values such as
+    'A000000333'. If the results mention a table ("refer to Table 4"), search
+    for that table by number and title. Search again with different terms if
+    the first results don't answer the question.
     """
     logger.info(f"[TOOL] search_knowledge_base called with query: '{query}'")
     articles = search_articles(query)
@@ -98,7 +101,10 @@ def search_knowledge_base(query: str) -> str:
         # The title says where the text came from, e.g. "report - page 3",
         # so the LLM can mention its source in the answer.
         result_parts.append(f"### {article['title']}\n{article['content']}")
-        logger.info(f"[TOOL]   match: {article['title']} (distance {article['distance']})")
+        logger.info(
+            f"[TOOL]   match: page {article['page']} found by {article['found_by']}"
+            f" (meaning distance {article['distance']})"
+        )
 
     result = "\n\n".join(result_parts)
     logger.info(f"[TOOL] Returning {len(articles)} article(s) from knowledge base")
