@@ -6,7 +6,9 @@
 2. Run `uv sync`.
 3. Copy `.env.example` to `.env` and paste a Groq key from console.groq.com.
 4. Put spec PDFs in `docs/`.
-5. Run `uv run python main.py`. The first run downloads the embedding model (about 80 MB) and indexes the PDFs. Later starts reuse `kb_store/`.
+5. Run `uv run uvicorn server:app --reload` and open http://127.0.0.1:8000, or use the terminal chat with `uv run python main.py`. The first run downloads the embedding model (about 80 MB) and indexes the PDFs. Later starts reuse `kb_store/`.
+
+`--reload` restarts the server when a `.py` file changes. That also clears all chat memory.
 
 ## Dependencies
 
@@ -18,6 +20,10 @@
 | `chromadb` | Vector database and built-in embedding model |
 | `pypdf` | PDF text extraction |
 | `python-dotenv` | Loading `.env` |
+| `fastapi` | Web server and SSE streaming endpoint |
+| `uvicorn[standard]` | Runs the FastAPI app |
+
+The page also loads **marked** (Markdown) and **DOMPurify** (HTML sanitizer) from cdn.jsdelivr.net, at pinned versions. Without internet access, answers are shown as plain text.
 
 Add packages with `uv add <name>`, never with plain `pip`, so `pyproject.toml` and `uv.lock` stay in sync.
 
@@ -39,6 +45,13 @@ There is no test suite yet. Check changes like this:
   - "What is the UnionPay RID value?" (currently misses `A000000333`; see [knowledge-base.md](knowledge-base.md))
 - **Without touching the real index:** point `kb.DOCS_DIR` and `kb.CHROMA_DIR` at a temporary folder before calling `build_index()`.
 - **End to end:** run `main.py`, ask the question, and read `llm_messages.log`.
+- **Web stream without a browser:**
+  ```bash
+  curl -N -X POST http://127.0.0.1:8000/chat -H "Content-Type: application/json" \
+       -d '{"message": "Which hash algorithm is used?", "thread_id": "test-1"}'
+  ```
+  You should see `event: tool`, `event: sources`, many `event: token` lines, then `event: done`. Use a new `thread_id` for a fresh conversation.
+- **Groq limits while testing:** several questions in a row will hit the 8,000-tokens-per-minute limit. Answers then pause for up to a minute (`429` lines in the console) but still arrive.
 
 ## Windows notes
 

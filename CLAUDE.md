@@ -1,12 +1,13 @@
 # CLAUDE.md
 
-Card Personalization Helper: a command-line chat assistant that answers questions about card specifications (EMV / UnionPay IC cards) for engineers who build a card personalization system. It finds relevant passages in the spec PDFs in `docs/` with a Chroma vector search, and a Groq-hosted LLM writes the answer from those passages. The agent loop is built with LangGraph.
+Card Personalization Helper: a chat assistant that answers questions about card specifications (EMV / UnionPay IC cards) for engineers who build a card personalization system. It finds relevant passages in the spec PDFs in `docs/` with a Chroma vector search, and a Groq-hosted LLM writes the answer from those passages. The agent loop is built with LangGraph. It runs in two ways: a web page that streams answers in real time (FastAPI + SSE), or a terminal chat.
 
 ## Commands
 
 ```bash
 uv sync                      # install dependencies (Python 3.14, see .python-version)
-uv run python main.py        # start the chat (needs GROQ_API_KEY in .env)
+uv run uvicorn server:app --reload   # web UI at http://127.0.0.1:8000 (needs GROQ_API_KEY in .env)
+uv run python main.py        # terminal chat instead
 uv add <package>             # add a dependency (updates pyproject.toml + uv.lock)
 uv run python -m py_compile main.py knowledge_base.py   # quick syntax check
 ```
@@ -17,7 +18,9 @@ Setup: copy `.env.example` to `.env` and set `GROQ_API_KEY`.
 
 | Path | What it is |
 |---|---|
-| `main.py` | Agent: logging, LLM setup, `search_knowledge_base` tool, LangGraph graph, `SYSTEM_PROMPT`, chat loop |
+| `main.py` | Agent: logging, LLM setup, `search_knowledge_base` tool, search limit, `build_agent()`, `SYSTEM_PROMPT`, terminal chat loop |
+| `server.py` | FastAPI app: `GET /` serves the page, `POST /chat` streams one answer as SSE events (`tool`, `sources`, `token`, `error`, `done`) |
+| `static/index.html` | The chat page: plain HTML/CSS/JS, reads the SSE stream with `fetch`, renders Markdown with marked + DOMPurify (CDN) |
 | `knowledge_base.py` | PDF reading and cleaning, chunking, Chroma index (`build_index`), search (`search_articles`), LLM message log |
 | `docs/` | Source spec PDFs. Add a PDF here and restart to index it |
 | `kb_store/` | Chroma database, generated (gitignored) |
@@ -31,6 +34,8 @@ Setup: copy `.env.example` to `.env` and set `GROQ_API_KEY`.
 - **New spec PDF:** also add it to the "Currently loaded" text in `SYSTEM_PROMPT` and to the `search_knowledge_base` docstring in `main.py`.
 - **Confidential content:** the PDFs are marked "UPI Confidential", and the matching passages are sent to Groq with every question. Never commit `docs/*.pdf` to a public repository.
 - **Code style:** this is a learning project. Keep the plain-English block comments that explain *why*, and the `# ----` section banners. Prefer simple code over clever code.
+- **Groq free tier = about 8,000 tokens per minute.** That is why the agent stops after `MAX_SEARCHES` (3) searches per question, drops older questions' search results before each LLM call (`_trim_old_searches`), and retries 429 errors (`max_retries=6`). Keep these unless moving to a paid tier.
+- **The web server listens on 127.0.0.1 only.** The specs are confidential; don't expose it on the network without access control.
 - **Windows:** the project runs on Windows. `main.py` sets stdout to UTF-8, and scripts that print PDF text must do the same (`sys.stdout.reconfigure(encoding="utf-8")`).
 - **Never commit** `.env`, `kb_store/` or `llm_messages.log`.
 - **Git:** work and commit on `develop`; `main` changes only through a merge request from `develop`. Never add `Co-Authored-By` lines or any other AI attribution to commit messages or merge request descriptions. Details: [project-docs/git-workflow.md](project-docs/git-workflow.md).

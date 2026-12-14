@@ -6,6 +6,16 @@
 - The API key comes from `GROQ_API_KEY` in `.env`.
 - Everything in the conversation is sent to Groq on every call: the system prompt, the history and the retrieved spec passages.
 
+### Staying inside Groq's free-tier limits
+
+The free tier allows about 8,000 tokens per minute, and each search adds about 1,000 tokens of spec text. Without limits, a hard question once ran 9 searches and failed with "413 Request too large". Three safeguards are in `main.py`:
+
+| Safeguard | What it does |
+|---|---|
+| `MAX_SEARCHES = 3` | After 3 searches for one question, `call_model` calls the plain `llm` (no tools) with `ANSWER_NOW_NOTE` added, so it must answer and say what is missing. `tool_choice="none"` does **not** work: gpt-oss still tries to call the tool and Groq rejects it. |
+| `_trim_old_searches()` | Before each LLM call, removes the tool calls and search results of *earlier* questions. Earlier questions and final answers stay, so follow-ups like "that table" still work. The stored history is not changed. |
+| `max_retries=6` | On "429 Too Many Requests" the Groq client waits as told and retries, riding out about a minute. The web page shows a friendly message if it still fails. |
+
 ### Tool-call workaround
 
 Some Groq models (notably `llama-3.3-70b-versatile`) sometimes write tool calls in Llama's own `<function=NAME{ARGS}>` format. Groq then rejects the reply with a 400 error, code `tool_use_failed`. `call_model` catches that error, parses the text with `_parse_native_tool_call()`, and builds a proper `AIMessage` with `tool_calls` so the graph continues. Any other error is raised again. Keep this in place if you switch models.

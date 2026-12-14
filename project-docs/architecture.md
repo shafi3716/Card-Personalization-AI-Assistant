@@ -13,6 +13,31 @@ docs/*.pdf ──► build_index() ──► kb_store/ (Chroma: chunks + vectors
   └──────── final answer ◄────────── tools node (search_knowledge_base)
 ```
 
+## Two ways to run it
+
+| | Web (`server.py`) | Terminal (`main.py`) |
+|---|---|---|
+| Start | `uv run uvicorn server:app --reload` | `uv run python main.py` |
+| Conversation memory | LangGraph `InMemorySaver`, one `thread_id` per browser chat | A Python list in the chat loop |
+| Output | Streamed live over SSE | Printed when complete |
+
+Both use the same graph from `build_agent()` and the same `SYSTEM_PROMPT`.
+
+## Web streaming (`server.py` + `static/index.html`)
+
+```
+Browser                                   FastAPI
+ POST /chat {message, thread_id} ───────►  agent.astream(stream_mode=["messages","updates"])
+ ◄── event: tool    {"query": ...}           "updates": call_model returned a tool call
+ ◄── event: sources {"titles": [...]}        "updates": tools node returned passages
+ ◄── event: token   {"text": ...}            "messages": a piece of LLM text from call_model
+ ◄── event: done | error
+```
+
+- **Server:** `stream_answer()` turns LangGraph's stream into SSE events. Token chunks are only sent when they come from the `call_model` node. The first message of a new `thread_id` gets `SYSTEM_PROMPT` in front of it. `build_index()` runs once at startup (FastAPI `lifespan`).
+- **Browser:** `EventSource` only supports GET, so the page POSTs with `fetch()` and splits the response on blank lines itself (`readEvents`). Answer text is re-rendered as Markdown at most once per animation frame. "Stop" aborts the request. "New chat" reloads the page, which creates a new `thread_id`.
+- **Memory** is lost when the server restarts. A request that fails halfway can leave a thread in a bad state; "New chat" fixes it.
+
 ## Startup (`main()` in `main.py`)
 
 1. `load_dotenv()` reads `GROQ_API_KEY`. The program stops with setup instructions if the key is missing.

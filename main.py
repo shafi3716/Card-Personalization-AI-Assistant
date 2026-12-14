@@ -19,7 +19,7 @@ from typing import Annotated, TypedDict  # TypedDict: lets us describe a dict's 
 
 from dotenv import load_dotenv            # reads your .env file into os.environ
 from groq import BadRequestError as GroqBadRequestError
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool     # @tool decorator turns a function into an LLM tool
 from langchain_groq import ChatGroq       # Groq LLM wrapper
 from langgraph.graph import StateGraph, END
@@ -114,8 +114,56 @@ TOOLS = [search_knowledge_base]
 # ---------------------------------------------------------------------------
 # ChatGroq wraps the Groq API.  bind_tools() tells the LLM about our tools
 # so it can choose to call them when needed.
-llm = ChatGroq(model="openai/gpt-oss-120b", api_key=GROQ_API_KEY)
+# max_retries: Groq's free tier allows about 8,000 tokens per minute, and one
+# question with 3 searches can use most of that. When the limit is hit, Groq
+# answers "429 Too Many Requests" with how long to wait; the client waits and
+# retries. 6 retries rides out a full minute instead of failing after a few
+# seconds (the default is 2).
+llm = ChatGroq(model="openai/gpt-oss-120b", api_key=GROQ_API_KEY, max_retries=6)
 llm_with_tools = llm.bind_tools(TOOLS)
+
+# The model is told to search again when results don't answer the question,
+# and on hard questions it can keep searching forever (each call slower than
+# the last as the history grows). After MAX_SEARCHES searches for one
+# question we call the plain LLM (no tools attached) with a note asking it to
+# answer from what it already found. (tool_choice="none" does not work here:
+# gpt-oss still tries to call the tool and Groq rejects the request.)
+MAX_SEARCHES = 3
+ANSWER_NOW_NOTE = HumanMessage(content=(
+    "(Search limit reached. Answer now using only the search results above, "
+    "and say what the results did not cover. Do not search again.)"
+))
+
+
+def _trim_old_searches(messages: list) -> list:
+    """
+    Drop the search steps of EARLIER questions before calling the LLM.
+
+    Each search adds about 1,000 tokens of spec text. Kept forever, a few
+    questions would go over Groq's request-size limit (free tier: about
+    8,000 tokens per minute). Earlier questions and their final answers are
+    kept, so follow-up questions still have context. The current question's
+    searches are kept in full. The stored history is not changed.
+    """
+    last_question = max(
+        (i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=0
+    )
+    older = [
+        m for m in messages[:last_question]
+        if not isinstance(m, ToolMessage) and not getattr(m, "tool_calls", None)
+    ]
+    return older + messages[last_question:]
+
+
+def _searches_since_last_question(messages: list) -> int:
+    """Count tool results after the user's latest message."""
+    count = 0
+    for msg in reversed(messages):
+        if isinstance(msg, HumanMessage):
+            break
+        if isinstance(msg, ToolMessage):
+            count += 1
+    return count
 
 
 def _parse_native_tool_call(failed_generation: str):
@@ -149,7 +197,7 @@ class AgentState(TypedDict):
 # A "node" is just a function that receives the current state and returns
 # a dict of updates to apply to the state.
 def call_model(state: AgentState) -> dict:
-    messages = state["messages"]
+    messages = _trim_old_searches(state["messages"])
 
     # ---- LOG REQUEST -------------------------------------------------------
     logger.info("=" * 60)
@@ -170,7 +218,12 @@ def call_model(state: AgentState) -> dict:
     # We catch that specific error, parse the format ourselves, and build a
     # valid AIMessage with tool_calls so the graph can continue normally.
     try:
-        response = llm_with_tools.invoke(messages)
+        if _searches_since_last_question(messages) >= MAX_SEARCHES:
+            logger.info(f"[LIMIT] {MAX_SEARCHES} searches done; the LLM must answer now")
+            # The note is only sent in this request, not saved in the history
+            response = llm.invoke(messages + [ANSWER_NOW_NOTE])
+        else:
+            response = llm_with_tools.invoke(messages)
     except GroqBadRequestError as exc:
         body = exc.body if isinstance(exc.body, dict) else {}
         err = body.get("error", {}) if isinstance(body, dict) else {}
@@ -217,17 +270,27 @@ def call_model(state: AgentState) -> dict:
 # tools_condition is a helper that checks the last message for tool_calls and
 # returns "tools" or END automatically — you don't have to write that logic.
 
-tool_node = ToolNode(TOOLS)
+def build_agent(checkpointer=None):
+    """
+    Build and compile the graph.
 
-builder = StateGraph(AgentState)
-builder.add_node("call_model", call_model)
-builder.add_node("tools", tool_node)
+    checkpointer: optional LangGraph checkpointer. The terminal chat passes
+    none and keeps the history itself. The web server (server.py) passes an
+    InMemorySaver so each browser conversation (thread_id) keeps its own
+    history inside the graph.
+    """
+    builder = StateGraph(AgentState)
+    builder.add_node("call_model", call_model)
+    builder.add_node("tools", ToolNode(TOOLS))
 
-builder.set_entry_point("call_model")
-builder.add_conditional_edges("call_model", tools_condition)  # → "tools" or END
-builder.add_edge("tools", "call_model")                       # loop back after tool
+    builder.set_entry_point("call_model")
+    builder.add_conditional_edges("call_model", tools_condition)  # → "tools" or END
+    builder.add_edge("tools", "call_model")                       # loop back after tool
 
-agent = builder.compile()
+    return builder.compile(checkpointer=checkpointer)
+
+
+agent = build_agent()
 
 # ---------------------------------------------------------------------------
 # SYSTEM PROMPT
@@ -249,8 +312,9 @@ SYSTEM_PROMPT = SystemMessage(content=(
     "Rules:\n"
     "1. For every technical question, search the knowledge base before "
     "answering. If the results don't cover the question, search again with "
-    "other terms (the spec's field, table or section names). Greetings and "
-    "small talk need no search.\n"
+    "other terms (the spec's field, table or section names), but at most 3 "
+    "searches per question: then answer with what you found and say what is "
+    "missing. Greetings and small talk need no search.\n"
     "2. Answer only from the search results. Search results are the closest "
     "matches by meaning, so some may be unrelated: use only the parts that "
     "answer the question. If the answer is not in them, say the loaded "
