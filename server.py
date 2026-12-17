@@ -4,6 +4,7 @@
 # Web version of the Card Personalization Helper.
 #
 #   GET  /      -> the chat page (static/index.html)
+#   GET  /info  -> which spec documents are indexed (for the page's sidebar)
 #   POST /chat  -> answers one question as a stream of Server-Sent Events (SSE)
 #
 # SSE is a simple way for a server to keep sending small messages over one
@@ -35,7 +36,7 @@ from langchain_core.messages import AIMessageChunk, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import BaseModel, Field
 
-from knowledge_base import build_index
+from knowledge_base import build_index, list_documents
 from main import SYSTEM_PROMPT, build_agent, logger
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -141,6 +142,12 @@ async def stream_answer(request: ChatRequest):
 @app.get("/")
 async def index():
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/info")
+async def info():
+    """What the page's sidebar shows: the indexed spec documents."""
+    return {"documents": list_documents()}
 
 
 @app.post("/chat")

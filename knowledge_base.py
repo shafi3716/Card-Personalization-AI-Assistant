@@ -302,6 +302,23 @@ def build_index() -> None:
     logger.info(f"[KB] Knowledge base ready: {collection.count()} item(s) in {CHROMA_DIR.name}/")
 
 
+def list_documents() -> list[dict]:
+    """
+    Summary of what is indexed, for the web page's sidebar:
+    [{"name": file name without .pdf, "pages": pages with text, "chunks": n}]
+    """
+    stored = _get_collection().get(include=["metadatas"])
+    documents: dict[str, dict] = {}
+    for meta in stored["metadatas"]:
+        doc = documents.setdefault(meta["source"], {"pages": set(), "chunks": 0})
+        doc["pages"].add(meta.get("page"))
+        doc["chunks"] += 1
+    return [
+        {"name": Path(source).stem, "pages": len(d["pages"]), "chunks": d["chunks"]}
+        for source, d in sorted(documents.items())
+    ]
+
+
 # ---------------------------------------------------------------------------
 # STEP 4: SEARCH (hybrid: meaning + keywords)
 # ---------------------------------------------------------------------------
