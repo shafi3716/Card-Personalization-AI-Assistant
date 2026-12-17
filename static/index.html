@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Card Personalization Helper</title>
+<!-- Markdown -> HTML (answers contain tables and lists), and an HTML sanitizer
+     so nothing in an answer can run as script in the page. -->
+<script src="https://cdn.jsdelivr.net/npm/marked@15.0.12/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.6/dist/purify.min.js"></script>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --text: #1d2330;
+    --muted: #677085;
+    --border: #dfe3ea;
+    --accent: #2457c5;
+    --accent-text: #ffffff;
+    --user-bg: #2457c5;
+    --user-text: #ffffff;
+    --code-bg: #eef1f6;
+    --chip-bg: #eaf0fc;
+    --chip-text: #1f4aa8;
+    --error-bg: #fdecec;
+    --error-text: #a52020;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12151b;
+      --panel: #1b1f27;
+      --text: #e4e7ee;
+      --muted: #9aa3b5;
+      --border: #2c323e;
+      --accent: #5b8cf0;
+      --accent-text: #0d1220;
+      --user-bg: #2f4f93;
+      --user-text: #f2f5fb;
+      --code-bg: #242a35;
+      --chip-bg: #22304d;
+      --chip-text: #a9c2f5;
+      --error-bg: #3a1d1f;
+      --error-text: #f3a5a5;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* ---- header ---- */
+  header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 20px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+  header h1 { font-size: 17px; margin: 0; }
+  header p { margin: 0; font-size: 13px; color: var(--muted); }
+  header .grow { flex: 1; }
+  button {
+    font: inherit; cursor: pointer;
+    border-radius: 8px; border: 1px solid var(--border);
+    background: var(--panel); color: var(--text);
+    padding: 7px 14px;
+  }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+
+  /* ---- messages ---- */
+  main { flex: 1; overflow-y: auto; }
+  .thread { max-width: 860px; margin: 0 auto; padding: 24px 16px 8px; }
+  .msg { margin-bottom: 20px; }
+  .msg.user { display: flex; justify-content: flex-end; }
+  .msg.user .bubble {
+    background: var(--user-bg); color: var(--user-text);
+    padding: 9px 14px; border-radius: 14px 14px 4px 14px;
+    max-width: 80%; white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .msg.assistant .bubble {
+    background: var(--panel); border: 1px solid var(--border);
+    padding: 12px 16px; border-radius: 14px 14px 14px 4px;
+    overflow-x: auto;
+  }
+  .status { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
+  .status:empty { display: none; }
+  .status + .answer:not(:empty) { margin-top: 8px; }
+  .spinner {
+    display: inline-block; width: 10px; height: 10px; margin-right: 6px;
+    border: 2px solid var(--border); border-top-color: var(--accent);
+    border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .answer > :first-child { margin-top: 0; }
+  .answer > :last-child { margin-bottom: 0; }
+  .answer table { border-collapse: collapse; margin: 10px 0; font-size: 14px; }
+  .answer th, .answer td { border: 1px solid var(--border); padding: 5px 9px; text-align: left; vertical-align: top; }
+  .answer th { background: var(--code-bg); }
+  .answer code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-size: 13.5px; }
+  .answer pre { background: var(--code-bg); padding: 10px 12px; border-radius: 8px; overflow-x: auto; }
+  .answer pre code { padding: 0; background: none; }
+  .answer.streaming::after {
+    content: "▍"; color: var(--accent); animation: blink 1s steps(2) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  .sources { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .sources:empty { display: none; }
+  .chip {
+    font-size: 12px; background: var(--chip-bg); color: var(--chip-text);
+    padding: 2px 9px; border-radius: 999px;
+  }
+  .error {
+    margin-top: 8px; padding: 8px 12px; border-radius: 8px;
+    background: var(--error-bg); color: var(--error-text); font-size: 14px;
+  }
+
+  /* ---- empty state ---- */
+  .welcome { text-align: center; color: var(--muted); padding: 48px 8px 8px; }
+  .welcome h2 { color: var(--text); font-size: 20px; margin: 0 0 6px; }
+  .examples { display: flex; flex-direction: column; gap: 8px; max-width: 560px; margin: 22px auto 0; }
+  .examples button { text-align: left; color: var(--text); }
+
+  /* ---- input ---- */
+  footer { background: var(--panel); border-top: 1px solid var(--border); }
+  form { max-width: 860px; margin: 0 auto; padding: 12px 16px; display: flex; gap: 10px; align-items: flex-end; }
+  textarea {
+    flex: 1; resize: none; font: inherit; color: var(--text);
+    background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+    padding: 9px 12px; max-height: 200px; outline: none;
+  }
+  textarea:focus { border-color: var(--accent); }
+  .primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  .hint { max-width: 860px; margin: -6px auto 0; padding: 0 16px 10px; font-size: 12px; color: var(--muted); }
+
+  @media (max-width: 600px) {
+    header { padding: 10px 16px; }
+    header p { display: none; }
+    .msg.user .bubble { max-width: 92%; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="grow">
+    <h1>Card Personalization Helper</h1>
+    <p>Answers from the card specifications in docs/, with page references</p>
+  </div>
+  <button id="new-chat" type="button">New chat</button>
+</header>
+
+<main id="scroll">
+  <div class="thread" id="thread">
+    <div class="welcome" id="welcome">
+      <h2>Ask about the card specifications</h2>
+      <div>Keys, certificates, file formats, field lengths and personalization steps.</div>
+      <div class="examples">
+        <button type="button">Who signs the issuer public key, and what is written to the card during personalization?</button>
+        <button type="button">What is the format of the Root CA public key certificate data?</button>
+        <button type="button">Which hash algorithm is used, and how is it indicated?</button>
+      </div>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <form id="form">
+    <textarea id="input" rows="1" placeholder="Ask a question about the specs…" autofocus></textarea>
+    <button id="send" class="primary" type="submit">Send</button>
+  </form>
+  <div class="hint">Enter to send · Shift+Enter for a new line</div>
+</footer>
+
+<script>
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+const newThreadId = () =>
+  (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
+
+let threadId = newThreadId();   // one conversation = one thread_id on the server
+let controller = null;          // AbortController of the running request (Stop)
+
+const $ = (id) => document.getElementById(id);
+const thread = $("thread"), scroller = $("scroll"), input = $("input"), sendBtn = $("send");
+
+// ---------------------------------------------------------------------------
+// Rendering helpers
+// ---------------------------------------------------------------------------
+function renderMarkdown(el, text) {
+  if (window.marked && window.DOMPurify) {
+    el.innerHTML = DOMPurify.sanitize(marked.parse(text));
+  } else {
+    el.textContent = text;   // CDN not reachable: show plain text
+  }
+}
+
+function nearBottom() {
+  return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120;
+}
+function scrollToBottom() { scroller.scrollTop = scroller.scrollHeight; }
+
+function addUserMessage(text) {
+  $("welcome")?.remove();
+  const row = document.createElement("div");
+  row.className = "msg user";
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+  bubble.textContent = text;
+  row.appendChild(bubble);
+  thread.appendChild(row);
+}
+
+function addAssistantMessage() {
+  const row = document.createElement("div");
+  row.className = "msg assistant";
+  row.innerHTML = `
+    <div class="bubble">
+      <div class="status"><div><span class="spinner"></span>Thinking…</div></div>
+      <div class="answer streaming"></div>
+      <div class="sources"></div>
+    </div>`;
+  thread.appendChild(row);
+  return {
+    status: row.querySelector(".status"),
+    answer: row.querySelector(".answer"),
+    sources: row.querySelector(".sources"),
+    bubble: row.querySelector(".bubble"),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Reading the SSE stream
+// EventSource only supports GET, so we POST with fetch() and parse the
+// "event: ...\ndata: ...\n\n" blocks ourselves.
+// ---------------------------------------------------------------------------
+async function readEvents(response, onEvent) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let end;
+    while ((end = buffer.indexOf("\n\n")) >= 0) {
+      const block = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      let event = "message", data = "";
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) data += line.slice(5).trim();
+      }
+      onEvent(event, data ? JSON.parse(data) : {});
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Sending a question
+// ---------------------------------------------------------------------------
+function setBusy(busy) {
+  sendBtn.textContent = busy ? "Stop" : "Send";
+  sendBtn.classList.toggle("primary", !busy);
+  input.disabled = busy;
+  if (!busy) input.focus();
+}
+
+async function ask(text) {
+  addUserMessage(text);
+  const ui = addAssistantMessage();
+  scrollToBottom();
+
+  let answerText = "";
+  let renderQueued = false;
+  const seenSources = new Set();
+
+  // Re-render the Markdown at most once per animation frame while streaming
+  const queueRender = () => {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() => {
+      renderQueued = false;
+      const stick = nearBottom();
+      renderMarkdown(ui.answer, answerText);
+      if (stick) scrollToBottom();
+    });
+  };
+
+  const showError = (message) => {
+    const box = document.createElement("div");
+    box.className = "error";
+    box.textContent = message;
+    ui.bubble.appendChild(box);
+  };
+
+  controller = new AbortController();
+  setBusy(true);
+
+  try {
+    const response = await fetch("/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: text, thread_id: threadId }),
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`Server returned ${response.status}`);
+
+    await readEvents(response, (event, data) => {
+      if (event === "tool") {
+        // Replace "Thinking…" with the searches the agent makes
+        if (ui.status.dataset.searching !== "1") {
+          ui.status.innerHTML = "";
+          ui.status.dataset.searching = "1";
+        }
+        const line = document.createElement("div");
+        line.innerHTML = '<span class="spinner"></span>';
+        line.append(`Searching the specs: “${data.query}”`);
+        ui.status.appendChild(line);
+      } else if (event === "sources") {
+        for (const title of data.titles) {
+          if (seenSources.has(title)) continue;
+          seenSources.add(title);
+          const chip = document.createElement("span");
+          chip.className = "chip";
+          const page = title.match(/page (\d+)$/);
+          chip.textContent = page ? `p. ${page[1]}` : title;
+          chip.title = title;   // full document name on hover
+          ui.sources.appendChild(chip);
+        }
+      } else if (event === "token") {
+        if (!answerText) ui.status.innerHTML = "";   // answer started
+        answerText += data.text;
+        queueRender();
+      } else if (event === "error") {
+        showError(`Error: ${data.message}. If this keeps happening, start a new chat.`);
+      }
+    });
+  } catch (err) {
+    if (err.name === "AbortError") showError("Stopped.");
+    else showError(`Connection problem: ${err.message}`);
+  } finally {
+    ui.status.innerHTML = "";
+    ui.answer.classList.remove("streaming");
+    renderMarkdown(ui.answer, answerText);
+    controller = null;
+    setBusy(false);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Wiring
+// ---------------------------------------------------------------------------
+$("form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (controller) { controller.abort(); return; }   // button is "Stop" while busy
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  autosize();
+  ask(text);
+});
+
+input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    $("form").requestSubmit();
+  }
+});
+
+function autosize() {
+  input.style.height = "auto";
+  input.style.height = Math.min(input.scrollHeight, 200) + "px";
+}
+input.addEventListener("input", autosize);
+
+document.querySelectorAll(".examples button").forEach((btn) =>
+  btn.addEventListener("click", () => { input.value = btn.textContent; $("form").requestSubmit(); })
+);
+
+$("new-chat").addEventListener("click", () => {
+  if (controller) controller.abort();
+  threadId = newThreadId();
+  location.reload();   // simplest way to clear the page; the old thread is simply not used again
+});
+</script>
+</body>
+</html>

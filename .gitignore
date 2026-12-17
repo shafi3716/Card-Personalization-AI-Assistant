@@ -1,0 +1,23 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Secrets — never commit these
+.env
+
+# LLM message log written by knowledge_base.py
+llm_messages.log
+
+# Chroma vector database built from docs/*.pdf (rebuilt automatically)
+kb_store/
+
+# Spec PDFs are confidential (e.g. "UPI Confidential"): keep them out of Git.
+# Copy them into docs/ locally; see project-docs/git-workflow.md
+docs/*.pdf
